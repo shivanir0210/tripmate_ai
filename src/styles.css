@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  font-size: 14px;
+  color: #202622;
+  background: #f7f8f6;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; line-height: 1.5; }
+@media (min-width: 1024px) {
+  .app-sidebar { transform: translateX(0) !important; }
+}
+button, input, select { font: inherit; }
+button { cursor: pointer; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #6f9576; outline-offset: 2px; }
+.icon-btn { display: inline-flex; height: 34px; width: 34px; align-items: center; justify-content: center; border-radius: 10px; color: #778078; transition: background .15s, color .15s; }
+.icon-btn.hidden { display: none; }
+@media (min-width: 640px) {
+  .icon-btn.hidden.sm\:flex { display: flex; }
+}
+@media (min-width: 1024px) {
+  .icon-btn.lg\:hidden { display: none; }
+}
+.icon-btn:hover { background: #edf1ed; color: #315b49; }
+.form-input { display: block; width: 100%; margin-top: 7px; height: 39px; border: 1px solid #e4e9e3; border-radius: 10px; background: #fbfcfa; padding: 0 11px; font-size: 11px; font-weight: 400; outline: none; }
+.form-input:focus { border-color: #8ca992; box-shadow: 0 0 0 3px #eaf2ec; }
+.form-input::placeholder { color: #a4aaa4; }
+.route-number-marker { background: transparent; border: 0; }
+.route-number-marker span { display: flex; height: 32px; width: 32px; align-items: center; justify-content: center; border: 2px solid #fff; border-radius: 9999px; background: #315b49; color: #fff; font-size: 12px; font-weight: 700; box-shadow: 0 2px 8px rgb(0 0 0 / 30%); }
+::selection { background: #dce9df; color: #254c36; }
+
+@media print {
+  body, #root { background: #fff !important; }
+  aside, header, footer, button { display: none !important; }
+  main { padding-left: 0 !important; }
+  main > div { max-width: none !important; padding: 0 !important; }
+  .shadow-soft { box-shadow: none !important; }
+}

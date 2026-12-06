@@ -1,0 +1,20 @@
+# Frontend dependencies and build output
+node_modules/
+dist/
+
+# Backend build output
+**/target/
+
+# Local secrets and configuration
+.env
+.env.*
+!.env.example
+**/application.yaml
+**/application.yml
+**/application-*.yaml
+**/application-*.yml
+
+# Logs and IDE settings
+*.log
+.idea/
+.vscode/

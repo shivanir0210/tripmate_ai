@@ -110,7 +110,8 @@ public class PaymentService {
             byte[] expected = java.util.HexFormat.of().formatHex(
                     mac.doFinal((orderId + "|" + paymentId).getBytes(StandardCharsets.UTF_8)))
                     .getBytes(StandardCharsets.US_ASCII);
-            return MessageDigest.isEqual(expected, signature.getBytes(StandardCharsets.US_ASCII));
+            String normalizedSignature = signature != null ? signature.trim().toLowerCase(Locale.ROOT) : "";
+            return MessageDigest.isEqual(expected, normalizedSignature.getBytes(StandardCharsets.US_ASCII));
         } catch (java.security.GeneralSecurityException exception) {
             throw new IllegalStateException("Unable to verify the Razorpay payment signature.", exception);
         }

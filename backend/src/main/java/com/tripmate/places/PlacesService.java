@@ -15,7 +15,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Semaphore;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
@@ -51,7 +50,7 @@ public class PlacesService {
     private final String overpassUrl;
     private final String nominatimUrl;
     private final int searchRadiusMeters;
-    private final Semaphore overpassLimiter = new Semaphore(1, true);
+    // No global semaphore — tourist/accommodation/restaurant queries run concurrently.
     private final Object geocodeLock = new Object();
     private final Map<String, CacheEntry<ResolvedDestination>> destinationCache = new ConcurrentHashMap<>();
     private final Map<String, CacheEntry<List<TouristPlace>>> placesCache = new ConcurrentHashMap<>();
@@ -84,9 +83,9 @@ public class PlacesService {
         defaultFactory.setReadTimeout(Duration.ofSeconds(20));
         this.restClient = builder.requestFactory(defaultFactory).build();
 
-        // Dedicated fast-failover client for Overpass mirror queries (6-8s timeout per mirror)
+        // Dedicated failover client for Overpass mirror queries (5s connect, 14s read per mirror)
         HttpClient.Builder overpassHttpBuilder = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(6));
+                .connectTimeout(Duration.ofSeconds(5));
         try {
             TrustManager[] trustAllCerts = new TrustManager[]{
                     new X509TrustManager() {
@@ -101,7 +100,7 @@ public class PlacesService {
         } catch (Exception ignored) {}
 
         JdkClientHttpRequestFactory overpassFactory = new JdkClientHttpRequestFactory(overpassHttpBuilder.build());
-        overpassFactory.setReadTimeout(Duration.ofSeconds(15));
+        overpassFactory.setReadTimeout(Duration.ofSeconds(14));
         this.overpassRestClient = RestClient.builder().requestFactory(overpassFactory).build();
 
         this.overpassUrl = overpassUrl;
@@ -284,7 +283,8 @@ public class PlacesService {
                 );
             }
             validateCoordinates(latitude, longitude);
-            location = new ResolvedDestination(normalizeDestination(destination), latitude, longitude);
+            String resolvedLabel = (destination == null || destination.isBlank()) ? "Selected area" : destination.trim();
+            location = new ResolvedDestination(resolvedLabel, latitude, longitude);
         }
 
         int effectiveRadius = clampRadius(radiusMeters);
@@ -302,50 +302,59 @@ public class PlacesService {
         OverpassResponse response = null;
 
         List<String> endpoints = new ArrayList<>();
-        if (overpassUrl != null && !overpassUrl.isBlank() && (overpassUrl.contains("127.0.0.1") || overpassUrl.contains("localhost"))) {
-            endpoints.add(overpassUrl);
-        }
-        // Prioritize empirically responsive Overpass mirrors first
-        endpoints.add("https://maps.mail.ru/osm/tools/overpass/api/interpreter");
-        endpoints.add("https://overpass-api.de/api/interpreter");
-        endpoints.add("https://overpass.openstreetmap.fr/api/interpreter");
-        if (overpassUrl != null && !overpassUrl.isBlank() && !endpoints.contains(overpassUrl)) {
+        boolean primaryIsPublicMirror = overpassUrl != null && (
+                overpassUrl.contains("overpass-api.de")
+                || overpassUrl.contains("maps.mail.ru")
+                || overpassUrl.contains("openstreetmap.fr")
+                || overpassUrl.contains("kumi.systems")
+        );
+        if (primaryIsPublicMirror) {
+            // Prioritize fast public mirrors before overpass-api.de (often slower/504 under load)
+            List<String> mirrorOrder = new ArrayList<>(List.of(
+                    "https://overpass.openstreetmap.fr/api/interpreter",
+                    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+                    "https://overpass-api.de/api/interpreter"
+            ));
+            if (overpassUrl != null && !overpassUrl.isBlank() && !overpassUrl.contains("overpass-api.de")) {
+                endpoints.add(overpassUrl);
+            }
+            for (String mirror : mirrorOrder) {
+                if (!endpoints.contains(mirror)) endpoints.add(mirror);
+            }
+        } else if (overpassUrl != null && !overpassUrl.isBlank()) {
             endpoints.add(overpassUrl);
         }
 
         Exception lastException = null;
-        boolean permitAcquired = false;
-        try {
-            overpassLimiter.acquire();
-            permitAcquired = true;
-            cachedPlaces = placesCache.get(placesCacheKey);
-            if (cachedPlaces != null && cachedPlaces.isValid()) {
-                return cachedPlaces.value();
-            }
-            System.out.println("[PlacesService] Querying " + category + " for '" + location.destination() + "' at (" + location.latitude() + ", " + location.longitude() + ")");
-            for (String endpoint : endpoints) {
-                try {
-                    response = overpassRestClient.post()
-                            .uri(endpoint)
-                            .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-                            .header(HttpHeaders.USER_AGENT, USER_AGENT)
-                            .body(formData)
-                            .retrieve()
-                            .body(OverpassResponse.class);
-                    if (response != null && response.elements() != null
-                            && (!response.elements().isEmpty() || response.remark() == null || response.remark().isBlank())) {
-                        break;
-                    }
-                } catch (Exception ex) {
-                    lastException = ex;
-                    System.err.println("[Overpass] Error on " + endpoint + ": " + ex.getClass().getSimpleName() + " - " + ex.getMessage());
+        boolean hadProviderFailure = false;
+        cachedPlaces = placesCache.get(placesCacheKey);
+        if (cachedPlaces != null && cachedPlaces.isValid()) {
+            return cachedPlaces.value();
+        }
+        System.out.println("[PlacesService] Querying " + category + " for '" + location.destination() + "' at (" + location.latitude() + ", " + location.longitude() + ")");
+        for (String endpoint : endpoints) {
+            OverpassResponse attempt = null;
+            try {
+                attempt = overpassRestClient.post()
+                        .uri(endpoint)
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.USER_AGENT, USER_AGENT)
+                        .body(formData)
+                        .retrieve()
+                        .body(OverpassResponse.class);
+                if (attempt != null && attempt.elements() != null
+                        && (!attempt.elements().isEmpty() || attempt.remark() == null || attempt.remark().isBlank())) {
+                    response = attempt;
+                    hadProviderFailure = false;
+                    break;
                 }
-            }
-        } catch (InterruptedException interruptedException) {
-            Thread.currentThread().interrupt();
-        } finally {
-            if (permitAcquired) {
-                overpassLimiter.release();
+                hadProviderFailure = true;
+                System.err.println("[Overpass] Incomplete/timed-out remark from " + endpoint + ": " + (attempt != null ? attempt.remark() : "null response"));
+            } catch (Exception ex) {
+                lastException = ex;
+                hadProviderFailure = true;
+                System.err.println("[Overpass] Error on " + endpoint + ": " + ex.getClass().getSimpleName() + " - " + ex.getMessage());
             }
         }
 
@@ -362,6 +371,9 @@ public class PlacesService {
                 TouristPlace place = toTouristPlace(element, location);
                 if (place != null) {
                     String nameKey = place.name().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+                    if (nameKey.isBlank()) {
+                        nameKey = place.name().toLowerCase(Locale.ROOT).trim();
+                    }
                     TouristPlace existing = byNormalizedName.get(nameKey);
                     if (existing != null && calculateDistanceKm(existing.latitude(), existing.longitude(), place.latitude(), place.longitude()) <= 1.0) {
                         // Prefer the entry that carries richer OSM metadata (image/wikipedia/wikidata/website)
@@ -393,18 +405,29 @@ public class PlacesService {
             }
         }
 
-        // For tourist places, do not query Nominatim with natural language (it returns 0).
-        // Return empty list so the frontend can display a clear "no places found" state without fabricating data.
-        if (category == PlaceCategory.TOURIST) {
-            return List.of();
+        // Overpass mirrors failed — use Nominatim POI fallback before reporting temporary unavailability.
+        if (hadProviderFailure || lastException != null) {
+            System.err.println("[PlacesService] Overpass mirrors unavailable for " + category + ". Attempting Nominatim fallback.");
+            List<TouristPlace> fallback = searchNominatimCategory(location, category, effectiveRadius);
+            if (!fallback.isEmpty()) {
+                if (placeImageService != null) {
+                    fallback = placeImageService.attachCachedImages(fallback, location.destination());
+                }
+                placesCache.put(placesCacheKey, new CacheEntry<>(fallback, System.currentTimeMillis() + CACHE_TTL_MS));
+                return fallback;
+            }
+            HttpStatus status = lastException instanceof ResourceAccessException rae && containsTimeout(rae)
+                    ? GATEWAY_TIMEOUT
+                    : HttpStatus.SERVICE_UNAVAILABLE;
+            throw new ResponseStatusException(
+                    status,
+                    "OpenStreetMap place discovery is temporarily busy or timed out. Please retry in a moment.",
+                    lastException
+            );
         }
 
-        // Resilient fallback for accommodation and restaurants using Nominatim POI search
-        List<TouristPlace> fallback = searchNominatimCategory(location, category, effectiveRadius);
-        if (!fallback.isEmpty()) {
-            placesCache.put(placesCacheKey, new CacheEntry<>(fallback, System.currentTimeMillis() + CACHE_TTL_MS));
-        }
-        return fallback;
+        // Overpass responded cleanly with 0 matching elements (genuine empty area).
+        return List.of();
     }
 
     public PlaceImageService.ImageResolution resolvePlaceImage(
@@ -461,7 +484,7 @@ public class PlacesService {
     private List<TouristPlace> searchNominatimCategory(ResolvedDestination location, PlaceCategory category, int effectiveRadiusMeters) {
         String destination = location.destination();
         String searchQuery = switch (category) {
-            case TOURIST -> destination;
+            case TOURIST -> "tourist attractions in " + destination;
             case ACCOMMODATION -> "hotels in " + destination;
             case RESTAURANT -> "restaurants in " + destination;
         };

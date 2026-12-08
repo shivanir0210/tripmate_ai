@@ -12,23 +12,54 @@ export function clearScopeImageClaims(scopeKey) {
 }
 
 export function clearDestinationImageCache(destination = "") {
-  const slug = String(destination || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
-  if (!slug) return;
+  const fullSlug = String(destination || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  const primaryPart = String(destination || "").split(",")[0].trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  const slugs = [...new Set([fullSlug, primaryPart].filter(Boolean))];
+  if (slugs.length === 0) return;
   for (const key of resolvedCache.keys()) {
-    if (key.includes(`_${slug}_`)) {
+    if (slugs.some((slug) => key.includes(`_${slug}_`))) {
       resolvedCache.delete(key);
     }
   }
   for (const key of scopeClaims.keys()) {
-    if (key.toLowerCase().includes(slug)) {
+    if (slugs.some((slug) => key.toLowerCase().includes(slug))) {
       scopeClaims.delete(key);
     }
   }
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
       const k = sessionStorage.key(i);
-      if (k && k.startsWith("tm_img_urls_") && k.includes(`_${slug}_`)) {
+      if (k && k.startsWith("tm_img_urls_") && slugs.some((slug) => k.includes(`_${slug}_`))) {
         sessionStorage.removeItem(k);
+      }
+    }
+  } catch {}
+}
+
+export function evictFailedImageUrl(place, city = "", badUrl = "") {
+  if (!place || !badUrl) return;
+  const cacheKey = buildEntityImageCacheKey(place, (city || "").trim());
+  const cached = resolvedCache.get(cacheKey);
+  if (Array.isArray(cached)) {
+    const remaining = cached.filter((u) => u !== badUrl);
+    if (remaining.length > 0) {
+      resolvedCache.set(cacheKey, remaining);
+    } else {
+      resolvedCache.delete(cacheKey);
+    }
+  }
+  try {
+    const storageKey = `tm_img_urls_${cacheKey}`;
+    const stored = sessionStorage.getItem(storageKey);
+    if (stored) {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed)) {
+        const remaining = parsed.filter((u) => u !== badUrl);
+        if (remaining.length > 0) {
+          sessionStorage.setItem(storageKey, JSON.stringify(remaining));
+        } else {
+          sessionStorage.removeItem(storageKey);
+        }
       }
     }
   } catch {}
@@ -162,7 +193,7 @@ export async function getPlaceImageCandidates(place, city = "", options = {}) {
 
   let task = inFlightRequests.get(cacheKey);
   if (!task) {
-    task = resolveFromBackend(place, cleanCity)
+    task = resolveFromBackend(place, cleanCity, signal)
       .then((urls) => {
         if (urls.length > 0) {
           resolvedCache.set(cacheKey, urls);
@@ -204,9 +235,19 @@ const MAX_CONCURRENT_LOOKUPS = 4;
 let activeLookups = 0;
 const lookupQueue = [];
 
-function withLookupSlot(fn) {
+function withLookupSlot(fn, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      resolve([]);
+      return;
+    }
     const run = () => {
+      if (signal?.aborted) {
+        resolve([]);
+        const next = lookupQueue.shift();
+        if (next) next();
+        return;
+      }
       activeLookups += 1;
       Promise.resolve()
         .then(fn)
@@ -225,8 +266,9 @@ function withLookupSlot(fn) {
   });
 }
 
-async function resolveFromBackend(place, city) {
+async function resolveFromBackend(place, city, signal) {
   return withLookupSlot(async () => {
+    if (signal?.aborted) return [];
     const params = new URLSearchParams({ name: place.name });
     if (city) params.set("city", city);
     if (Number.isFinite(place.latitude)) params.set("latitude", String(place.latitude));
@@ -239,7 +281,10 @@ async function resolveFromBackend(place, city) {
     if (place.website) params.set("website", place.website);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (signal?.aborted) return [];
       const timeoutController = new AbortController();
+      const onOuterAbort = () => timeoutController.abort();
+      signal?.addEventListener("abort", onOuterAbort, { once: true });
       const timer = setTimeout(() => timeoutController.abort(), 15000);
       try {
         const res = await fetch(`/api/places/image?${params.toString()}`, {
@@ -259,14 +304,16 @@ async function resolveFromBackend(place, city) {
         }
         if (res.status < 500) break;
       } catch (err) {
+        if (signal?.aborted) break;
         if (attempt === 0 && err?.name !== "AbortError") {
           continue;
         }
         break;
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onOuterAbort);
       }
     }
     return [];
-  });
+  }, signal);
 }

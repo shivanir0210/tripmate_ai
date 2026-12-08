@@ -12,6 +12,7 @@ import {
   claimUniqueImageCandidate,
   clearDestinationImageCache,
   clearScopeImageClaims,
+  evictFailedImageUrl,
   getPlaceImageCandidates,
 } from "../services/imageService.js";
 import TouristRouteMap from "../TouristRouteMap.jsx";
@@ -25,7 +26,7 @@ const DISTANCE_FILTERS = [
 
 const TOURIST_FILTERS = [
   { label: "All places", matches: () => true },
-  { label: "Attractions", matches: (cat) => /^(attraction|museum|gallery|theme_park|zoo|aquarium)$/.test(cat) },
+  { label: "Attractions", matches: (cat) => /^(attraction|tourist|museum|gallery|theme_park|zoo|aquarium)$/.test(cat) },
   { label: "Temples & Heritage", matches: (cat) => /^(place_of_worship|monument|castle|ruins|archaeological_site|memorial|fort)$/.test(cat) },
   { label: "Viewpoints", matches: (cat) => /^(viewpoint|lookout)$/.test(cat) },
   { label: "Parks & Nature", matches: (cat) => /^(park|garden|nature_reserve|peak|waterfall|cave|beach|hot_spring)$/.test(cat) },
@@ -265,6 +266,7 @@ function PlacePhoto({ place, city, kind = "spot", heightClass = "h-[190px]", sco
             onLoad={() => setImgLoaded(true)}
             onError={() => {
               setImgLoaded(false);
+              evictFailedImageUrl(place, city, activeUrl);
               rejectedUrlsRef.current.add(activeUrl);
               setActiveUrl(claimUniqueImageCandidate(scopeKey, placeKey, candidates, rejectedUrlsRef.current));
             }}
@@ -308,7 +310,16 @@ function DiscoverySkeletonGrid({ count = 4, label = "Finding places..." }) {
   );
 }
 
-function PlaceDetailsModal({ place, city, kind, distanceLabel, onClose, onPrimaryAction, primaryLabel, isSelected }) {
+function PlaceDetailsModal({ place, city, kind, scopeKey = "", distanceLabel, onClose, onPrimaryAction, primaryLabel, isSelected }) {
+  useEffect(() => {
+    if (!place) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [place, onClose]);
+
   if (!place) return null;
   const mapsUrl = `https://www.openstreetmap.org/?mlat=${place.latitude}&mlon=${place.longitude}#map=16/${place.latitude}/${place.longitude}`;
   const directionsUrl = `https://www.openstreetmap.org/directions?to=${place.latitude},${place.longitude}`;
@@ -322,7 +333,7 @@ function PlaceDetailsModal({ place, city, kind, distanceLabel, onClose, onPrimar
     >
       <div role="dialog" aria-modal="true" aria-labelledby="place-detail-title" className="max-h-[90dvh] w-full max-w-[540px] overflow-y-auto rounded-[22px] bg-white shadow-2xl">
         <div className="relative">
-          <PlacePhoto key={`modal_${place.osmId}_${place.name}_${city}`} place={place} city={city} kind={kind} heightClass="h-[220px]" />
+          <PlacePhoto key={`modal_${place.osmId}_${place.name}_${city}`} place={place} city={city} kind={kind} scopeKey={scopeKey} heightClass="h-[220px]" />
           <button
             type="button"
             onClick={onClose}
@@ -589,6 +600,9 @@ export default function ConversationalDiscovery({
       setTouristLoading(false);
       return;
     }
+    if (trimmed.toLowerCase() === activeDestination.trim().toLowerCase() && (touristState.places.length > 0 || touristLoading)) {
+      return;
+    }
     void loadTouristSpots(trimmed, false);
     return () => {
       abortRef.current?.abort();
@@ -603,7 +617,7 @@ export default function ConversationalDiscovery({
     nearbyAbortRef.current = controller;
     const reqId = ++nearbyReqIdRef.current;
 
-    const targetDest = activeDestination || initialDestination || spot.destination || "";
+    const targetDest = activeDestination || initialDestination || spot.destination || "Selected area";
     const reqKey = `${spot.osmId}:${radiusMeters}`;
     setAccommodationLoading(true);
     setAccommodationError("");
@@ -647,7 +661,8 @@ export default function ConversationalDiscovery({
     nearbyAbortRef.current = controller;
     const reqId = ++nearbyReqIdRef.current;
 
-    const targetDest = activeDestination || initialDestination || "";
+    const targetDest = activeDestination || initialDestination || refPlace.destination || "Selected area";
+    clearScopeImageClaims(`rest:${refPlace.osmId}`);
     const reqKey = `${refPlace.osmId}:${radiusMeters}`;
     setRestaurantLoading(true);
     setRestaurantError("");
@@ -1609,6 +1624,19 @@ export default function ConversationalDiscovery({
                           <strong className="text-ink">{routeResult.route.totalDurationFormatted}</strong>
                         </p>
                         <TouristRouteMap places={routeStops} geometry={routeResult.route.geometry} />
+                        {Array.isArray(routeResult.legs) && routeResult.legs.length > 0 && (
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            {routeResult.legs.map((leg, legIdx) => (
+                              <div key={`${leg.from}-${leg.to}-${legIdx}`} className="rounded-xl border border-line bg-[#fafbf9] px-3 py-2 text-[11px]">
+                                <p className="font-semibold text-ink">{legIdx + 1}. {leg.from} → {leg.to}</p>
+                                <p className="mt-0.5 text-muted">
+                                  {leg.distanceKm != null ? `${leg.distanceKm} km` : ""}
+                                  {leg.durationFormatted ? ` · ${leg.durationFormatted}` : ""}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1645,6 +1673,11 @@ export default function ConversationalDiscovery({
         place={detailModal?.place}
         city={activeDestination}
         kind={detailModal?.kind}
+        scopeKey={detailModal?.kind === "spot"
+          ? `spots:${normalizedDest}`
+          : detailModal?.kind === "accommodation"
+            ? `stays:${selectedSpot?.osmId || normalizedDest}`
+            : `rest:${restaurantRefPlace?.osmId || normalizedDest}`}
         distanceLabel={detailModal?.distanceLabel}
         onClose={() => setDetailModal(null)}
         onPrimaryAction={

@@ -154,6 +154,139 @@ class PlacesServiceTest {
     }
 
     @Test
+    void fallsBackToNominatimWhenAllOverpassEndpointsFail() throws IOException {
+        // Overpass server that always returns 504
+        HttpServer overpassServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        overpassServer.createContext("/interpreter", exchange -> {
+            exchange.sendResponseHeaders(504, -1);
+            exchange.close();
+        });
+
+        // Nominatim server: geocoding + POI fallback
+        HttpServer nominatimServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        nominatimServer.createContext("/search", exchange -> {
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            byte[] response;
+            if (rawQuery != null && (rawQuery.contains("tourist") || rawQuery.contains("attraction"))) {
+                response = """
+                        [{"lat":"11.42","lon":"76.72","name":"Ooty Lake","display_name":"Ooty Lake, Ooty, India",
+                          "osm_type":"node","osm_id":"999"}]
+                        """.getBytes(StandardCharsets.UTF_8);
+            } else {
+                response = "[{\"lat\":\"11.41\",\"lon\":\"76.70\",\"display_name\":\"Ooty, India\"}]"
+                        .getBytes(StandardCharsets.UTF_8);
+            }
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+
+        overpassServer.start();
+        nominatimServer.start();
+        try {
+            String overpassUrl = "http://127.0.0.1:" + overpassServer.getAddress().getPort() + "/interpreter";
+            String nominatimUrl = "http://127.0.0.1:" + nominatimServer.getAddress().getPort() + "/search";
+            PlacesService service = new PlacesService(
+                    RestClient.builder(), overpassUrl, nominatimUrl, 10_000);
+
+            List<TouristPlace> places = service.findTouristPlaces("Ooty", 11.41, 76.70);
+
+            // Nominatim fallback must return at least the one POI, not an empty list
+            assertEquals(1, places.size());
+            assertEquals("Ooty Lake", places.get(0).name());
+            assertEquals("tourist", places.get(0).category());
+            assertEquals("node/999", places.get(0).osmId());
+        } finally {
+            overpassServer.stop(0);
+            nominatimServer.stop(0);
+        }
+    }
+
+    @Test
+    void distinguishesEmptyResultsFromProviderFailure() throws IOException {
+        // Overpass returns valid empty elements array (no places in area)
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/search", exchange -> {
+            byte[] response = "[{\"lat\":\"11.41\",\"lon\":\"76.70\",\"display_name\":\"Ooty, India\"}]"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.createContext("/interpreter", exchange -> {
+            byte[] response = "{\"elements\":[]}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            PlacesService service = new PlacesService(
+                    RestClient.builder(), baseUrl + "/interpreter", baseUrl + "/search", 10_000);
+
+            // Overpass succeeds but returns zero elements — this is a genuine empty area,
+            // not a provider failure. The service should return an empty list (not throw).
+            List<TouristPlace> places = service.findTouristPlaces("Ooty", 11.41, 76.70);
+            assertTrue(places.isEmpty(), "Expected empty list for area with no OSM tourist places");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void categoryFiltersMatchCorrectOsmTags() throws IOException {
+        String overpassJson = """
+                {
+                  "elements": [
+                    {"type":"node","id":1,"lat":11.41,"lon":76.70,"tags":{"name":"Doddabetta Peak","natural":"peak"}},
+                    {"type":"node","id":2,"lat":11.42,"lon":76.71,"tags":{"name":"Ooty Botanical Garden","leisure":"garden"}},
+                    {"type":"node","id":3,"lat":11.43,"lon":76.72,"tags":{"name":"St Stephen's Church","amenity":"place_of_worship"}},
+                    {"type":"node","id":4,"lat":11.44,"lon":76.73,"tags":{"name":"Ooty Museum","tourism":"museum"}},
+                    {"type":"node","id":5,"lat":11.45,"lon":76.74,"tags":{"name":"Viewpoint Hill","tourism":"viewpoint"}}
+                  ]
+                }
+                """;
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/search", exchange -> {
+            byte[] response = "[{\"lat\":\"11.41\",\"lon\":\"76.70\",\"display_name\":\"Ooty, India\"}]"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.createContext("/interpreter", exchange -> {
+            byte[] response = overpassJson.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            PlacesService service = new PlacesService(
+                    RestClient.builder(), baseUrl + "/interpreter", baseUrl + "/search", 10_000);
+
+            List<TouristPlace> all = service.findTouristPlaces("Ooty", 11.41, 76.70);
+            assertEquals(5, all.size(), "All places filter must return all 5 results");
+
+            // Verify each category tag is preserved correctly for frontend filter matching
+            assertTrue(all.stream().anyMatch((p) -> "peak".equals(p.category())), "natural=peak must be present");
+            assertTrue(all.stream().anyMatch((p) -> "garden".equals(p.category())), "leisure=garden must be present");
+            assertTrue(all.stream().anyMatch((p) -> "place_of_worship".equals(p.category())), "amenity=place_of_worship must be present");
+            assertTrue(all.stream().anyMatch((p) -> "museum".equals(p.category())), "tourism=museum must be present");
+            assertTrue(all.stream().anyMatch((p) -> "viewpoint".equals(p.category())), "tourism=viewpoint must be present");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void usesEntitySpecificCacheKeysAndDeduplicatesNearbySameNamePlaces() {
         PlaceImageService imageService = new PlaceImageService(RestClient.builder());
         TouristPlace abirami = new TouristPlace("Sri Abirami Bhavan Restaurant", "restaurant", 10.7874, 79.1386, "Thanjavur", "node/1");
@@ -293,5 +426,44 @@ class PlacesServiceTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void throwsServiceUnavailableWhenOverpassAndNominatimBothFail() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/interpreter", exchange -> {
+            exchange.sendResponseHeaders(504, -1);
+            exchange.close();
+        });
+        server.createContext("/search", exchange -> {
+            byte[] response = "[]".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            PlacesService service = new PlacesService(RestClient.builder(), baseUrl + "/interpreter", baseUrl + "/search", 10_000);
+            ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                    () -> service.findTouristPlaces("Ooty", 11.41, 76.70));
+            assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatusCode());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void attachCachedImagesPreservesRawOsmImageOnCacheMiss() {
+        PlaceImageService imageService = new PlaceImageService(RestClient.builder());
+        TouristPlace raw = new TouristPlace(
+                "Meenakshi Temple", "place_of_worship", 9.9195, 78.1193,
+                "Madurai", "node/77", null, null, "File:Meenakshi_Amman_Temple.jpg", null, null
+        );
+        List<TouristPlace> out = imageService.attachCachedImages(List.of(raw), "Madurai");
+        assertEquals(1, out.size());
+        assertEquals("File:Meenakshi_Amman_Temple.jpg", out.get(0).image());
+        assertNull(out.get(0).imageSource());
     }
 }

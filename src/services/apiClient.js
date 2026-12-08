@@ -35,6 +35,9 @@ export async function requestJson(url, options = {}) {
     if (!response.ok) {
       throw new Error(data?.detail || data?.message || "The request could not be completed.");
     }
+    if (response.status === 204 || response.status === 205) {
+      return null;
+    }
     if (data === null) {
       throw new Error("The server returned an empty response.");
     }

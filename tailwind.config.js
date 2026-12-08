@@ -9,7 +9,7 @@ export default {
       },
       colors: {
         ink: "#202622",
-        muted: "#858c85",
+        muted: "#5c665d",
         canvas: "#f7f8f6",
         forest: "#315b49",
         mint: "#eaf2ec",

@@ -59,11 +59,12 @@ public class AiController {
                     if (p.returnDate() != null) userContent.append("- Return: ").append(p.returnDate()).append("\n");
                     if (p.travellers() != null) userContent.append("- Travellers: ").append(p.travellers()).append("\n");
                     if (p.travellingWith() != null) userContent.append("- Travelling with: ").append(p.travellingWith()).append("\n");
-                    if (p.budget() != null) userContent.append("- Budget: ₹").append(p.budget()).append("\n");
+                    String cur = (p.currency() != null && !p.currency().isBlank()) ? p.currency().trim() : "INR";
+                    if (p.budget() != null) userContent.append("- Budget: ").append(cur).append(" ").append(p.budget()).append("\n");
                     if (p.transport() != null) userContent.append("- Transport: ").append(p.transport()).append("\n");
                     if (p.travelStyle() != null) userContent.append("- Travel Style: ").append(p.travelStyle()).append("\n");
                     if (p.accommodation() != null) userContent.append("- Accommodation: ").append(p.accommodation()).append("\n");
-                    if (p.accommodationBudget() != null) userContent.append("- Accommodation Budget: ₹").append(p.accommodationBudget()).append("/night\n");
+                    if (p.accommodationBudget() != null) userContent.append("- Accommodation Budget: ").append(cur).append(" ").append(p.accommodationBudget()).append("/night\n");
                     if (p.foodPreference() != null) userContent.append("- Food: ").append(p.foodPreference()).append("\n");
                     if (p.activities() != null) userContent.append("- Desired Activities: ").append(p.activities()).append("\n");
                     userContent.append("]\n\n");
@@ -89,9 +90,9 @@ public class AiController {
                 }
                 throw new IllegalStateException("The configured AI provider returned an unexpected response format.");
             } catch (org.springframework.web.client.RestClientResponseException ex) {
-                return new ChatResponse("AI provider error (HTTP " + ex.getStatusCode().value() + "). Using local smart planner: " + buildFallbackReply(request), "fallback");
+                return new ChatResponse("AI provider is temporarily busy (HTTP " + ex.getStatusCode().value() + "). Using local smart planner:\n\n" + buildFallbackReply(request), "fallback");
             } catch (Exception ex) {
-                return new ChatResponse("AI provider unavailable (" + ex.getMessage() + "). Using local smart planner: " + buildFallbackReply(request), "fallback");
+                return new ChatResponse("AI provider is temporarily unreachable. Using local smart planner:\n\n" + buildFallbackReply(request), "fallback");
             }
         }
 
@@ -102,15 +103,21 @@ public class AiController {
         if (request.tripPreferences() != null) {
             TripPreferences p = request.tripPreferences();
             String dest = p.destination() != null && !p.destination().isBlank() ? p.destination() : "your chosen destination";
+            String cur = (p.currency() != null && !p.currency().isBlank()) ? p.currency().trim() : "INR";
             StringBuilder sb = new StringBuilder();
             sb.append("✨ Wonderful! I have captured your complete preferences for ").append(dest).append(".\n\n");
             if (p.startingLocation() != null) sb.append("• Starting from: ").append(p.startingLocation()).append("\n");
+            if (p.departureDate() != null && p.returnDate() != null) sb.append("• Dates: ").append(p.departureDate()).append(" to ").append(p.returnDate()).append("\n");
+            if (p.travellers() != null) sb.append("• Travellers: ").append(p.travellers()).append("\n");
             if (p.travellingWith() != null) sb.append("• Companions: Travelling with ").append(p.travellingWith()).append("\n");
             if (p.transport() != null) sb.append("• Mode of travel: ").append(p.transport()).append("\n");
             if (p.travelStyle() != null) sb.append("• Style: ").append(p.travelStyle()).append("\n");
-            if (p.budget() != null) sb.append("• Total budget: ₹").append(p.budget()).append("\n");
+            if (p.budget() != null) sb.append("• Total budget: ").append(cur).append(" ").append(p.budget()).append("\n");
             if (p.accommodation() != null) sb.append("• Accommodation: ").append(p.accommodation()).append("\n");
-            sb.append("\nYou can now browse and select real tourist attractions, accommodations, and restaurants discovered dynamically below!");
+            if (p.accommodationBudget() != null) sb.append("• Nightly stay budget: ").append(cur).append(" ").append(p.accommodationBudget()).append("\n");
+            if (p.foodPreference() != null) sb.append("• Dining: ").append(p.foodPreference()).append("\n");
+            if (p.activities() != null) sb.append("• Focus activities: ").append(p.activities()).append("\n");
+            sb.append("\nYou can now explore real attractions, nearby stays, and restaurants below or ask a follow-up question.");
             return sb.toString();
         }
 

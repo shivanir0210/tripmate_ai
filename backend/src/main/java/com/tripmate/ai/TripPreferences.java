@@ -16,5 +16,6 @@ public record TripPreferences(
         String accommodation,
         BigDecimal accommodationBudget,
         String foodPreference,
-        String activities
+        String activities,
+        String currency
 ) {}

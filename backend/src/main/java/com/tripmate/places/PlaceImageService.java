@@ -159,7 +159,8 @@ public class PlaceImageService {
                     continue;
                 }
             }
-            out.add(place.withResolvedImage(null, null, List.of()));
+            // Preserve raw OSM image/wikimedia tags when cache misses so /api/places/image receives them.
+            out.add(place);
         }
         return out;
     }
@@ -1084,9 +1085,19 @@ public class PlaceImageService {
     }
 
     private String resolveWikipediaLeadImage(String wikiTag) {
-        String title = wikiTag.replaceFirst("^[a-z-]+:", "").trim();
+        String raw = wikiTag != null ? wikiTag.trim() : "";
+        String lang = "en";
+        String title = raw;
+        int colon = raw.indexOf(':');
+        if (colon > 0 && colon <= 8) {
+            String prefix = raw.substring(0, colon).toLowerCase(Locale.ROOT);
+            if (prefix.matches("^[a-z-]+$")) {
+                lang = prefix;
+                title = raw.substring(colon + 1).trim();
+            }
+        }
         if (title.isBlank()) return null;
-        URI uri = UriComponentsBuilder.fromUriString("https://en.wikipedia.org/w/api.php")
+        URI uri = UriComponentsBuilder.fromUriString("https://" + lang + ".wikipedia.org/w/api.php")
                 .queryParam("action", "query")
                 .queryParam("titles", title)
                 .queryParam("prop", "pageimages")

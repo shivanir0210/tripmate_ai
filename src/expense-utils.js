@@ -1,4 +1,5 @@
-import { initialExpenses, initialTrips } from "./data.js";
+import { initialExpenses } from "./data.js";
+import { FALLBACK_COUNTRY_CATALOG } from "./services/currencyService.js";
 
 export const memberNames = {
   AM: "Alex Morgan",
@@ -6,71 +7,128 @@ export const memberNames = {
   SK: "Sam Kim",
 };
 
-export const currencyOptions = [
-  { code: "INR", label: "Indian rupee" },
-];
+const ZERO_DECIMAL_CURRENCIES = new Set(["JPY", "KRW", "IDR", "VND"]);
 
-export const inrRates = {
-  INR: 1, USD: 83.5, EUR: 90.5, JPY: 0.56, GBP: 105, CHF: 94,
-  AUD: 55, CAD: 61, SGD: 63, THB: 2.35, AED: 22.7, CNY: 11.5,
-  KRW: 0.061, IDR: 0.0052,
-  NZD: 50.5, MYR: 17.7, PHP: 1.48, VND: 0.0033, MXN: 4.9,
-  TRY: 2.35, BRL: 14.8, MAD: 8.3, ZAR: 4.5, NPR: 0.625,
-  LKR: 0.275, SEK: 7.9, NOK: 7.7, DKK: 12.1, PLN: 21,
-  CZK: 3.65,
-};
+export function resolveCountryCurrencyInfo(countryInput = "", catalog = FALLBACK_COUNTRY_CATALOG) {
+  const list = Array.isArray(catalog) && catalog.length ? catalog : FALLBACK_COUNTRY_CATALOG;
+  const raw = String(countryInput || "").trim().toLowerCase();
+  if (!raw) {
+    return list.find((c) => c.countryCode === "IN") || FALLBACK_COUNTRY_CATALOG[0];
+  }
+  const aliasMap = {
+    usa: "US",
+    "u.s.a.": "US",
+    "united states": "US",
+    "united states of america": "US",
+    uk: "GB",
+    "u.k.": "GB",
+    "united kingdom": "GB",
+    britain: "GB",
+    "great britain": "GB",
+    england: "GB",
+    uae: "AE",
+    "u.a.e.": "AE",
+    "united arab emirates": "AE",
+    dubai: "AE",
+    "abu dhabi": "AE",
+    india: "IN",
+    japan: "JP",
+  };
+  const aliasedCode = aliasMap[raw];
+  if (aliasedCode) {
+    const found = list.find((c) => c.countryCode === aliasedCode);
+    if (found) return found;
+  }
+  const exact = list.find((c) => {
+    const cleanName = c.countryName.replace(/\s*\([^)]*\)/g, "").trim().toLowerCase();
+    return c.countryCode.toLowerCase() === raw
+      || c.countryName.toLowerCase() === raw
+      || cleanName === raw;
+  });
+  return exact || list.find((c) => c.countryCode === "IN") || FALLBACK_COUNTRY_CATALOG[0];
+}
 
-export function currencyForDestination(destination = "") {
-  void destination;
+export function currencyForDestination(destination = "", country = "") {
+  if (country) {
+    return resolveCountryCurrencyInfo(country).currencyCode;
+  }
+  const raw = String(destination || "").trim().toLowerCase();
+  if (!raw) return "INR";
+  for (const entry of FALLBACK_COUNTRY_CATALOG) {
+    const clean = entry.countryName.replace(/\s*\([^)]*\)/g, "").trim().toLowerCase();
+    if (raw.includes(clean) && entry.countryCode !== "IN") {
+      return entry.currencyCode;
+    }
+  }
+  if (/\b(usa|new york|los angeles|san francisco|chicago|las vegas|miami)\b/.test(raw)) return "USD";
+  if (/\b(uk|london|manchester|edinburgh)\b/.test(raw)) return "GBP";
+  if (/\b(uae|dubai|abu dhabi|sharjah)\b/.test(raw)) return "AED";
+  if (/\b(tokyo|kyoto|osaka|japan)\b/.test(raw)) return "JPY";
+  if (/\b(singapore)\b/.test(raw)) return "SGD";
+  if (/\b(paris|berlin|rome|madrid|amsterdam|europe)\b/.test(raw)) return "EUR";
   return "INR";
 }
 
-export function currencyDigits(currency) {
-  return new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits;
+export function currencyDigits(currency = "INR") {
+  const code = String(currency || "INR").toUpperCase();
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0;
+  try {
+    return new Intl.NumberFormat("en", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits;
+  } catch {
+    return 2;
+  }
 }
 
-export function formatMoney(amount, currency) {
-  const numericAmount = currency && currency !== "INR"
-    ? convertCurrency(Number(amount) || 0, currency, "INR")
-    : Number(amount) || 0;
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  }).format(numericAmount);
+export function formatMoney(amount, currency = "INR") {
+  const code = String(currency || "INR").toUpperCase();
+  const numericAmount = Number(amount) || 0;
+  const digits = currencyDigits(code);
+  const locale = code === "INR" ? "en-IN" : "en-US";
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: code,
+      minimumFractionDigits: digits === 0 ? 0 : 2,
+      maximumFractionDigits: digits === 0 ? 0 : 2,
+    }).format(numericAmount);
+  } catch {
+    return `${code} ${numericAmount.toFixed(2)}`;
+  }
 }
 
-export function convertCurrency(amount, from, to) {
-  if (from === to) return Number(amount) || 0;
-  const fromRate = inrRates[from];
-  const toRate = inrRates[to];
-  if (!fromRate || !toRate) return Number(amount) || 0;
-  return (Number(amount) * fromRate) / toRate;
-}
-
-export function toMinorUnits(amount, currency) {
+export function toMinorUnits(amount, currency = "INR") {
   return Math.round((Number(amount) || 0) * (10 ** currencyDigits(currency)));
 }
 
-export function fromMinorUnits(amount, currency) {
-  return amount / (10 ** currencyDigits(currency));
+export function fromMinorUnits(amount, currency = "INR") {
+  return Number((amount / (10 ** currencyDigits(currency))).toFixed(currencyDigits(currency)));
 }
 
 export function memberName(id) {
   return memberNames[id] || id;
 }
 
-export function equalSplit(amount, memberIds, currency) {
+export function memberInitials(id = "") {
+  const name = memberName(id).trim();
+  if (!name) return "?";
+  if (/^[A-Z]{2,3}$/.test(name)) return name.slice(0, 2);
+  const parts = name.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return name.slice(0, 2).toUpperCase();
+}
+
+export function equalSplit(amount, memberIds, currency = "INR") {
   const uniqueIds = [...new Set(memberIds)];
   if (!uniqueIds.length) return {};
-  const units = toMinorUnits(amount, currency);
-  const base = Math.floor(units / uniqueIds.length);
-  const remainder = units - base * uniqueIds.length;
+  const totalUnits = toMinorUnits(amount, currency);
+  const base = Math.floor(totalUnits / uniqueIds.length);
+  const remainder = totalUnits - base * uniqueIds.length;
   return Object.fromEntries(uniqueIds.map((id, index) => [id, fromMinorUnits(base + (index < remainder ? 1 : 0), currency)]));
 }
 
-export function calculateShares({ amount, memberIds, splitType, custom, percentages, currency }) {
+export function calculateShares({ amount, memberIds, splitType, custom, percentages, currency = "INR" }) {
   const members = [...new Set(memberIds)];
   if (!members.length) return { error: "Select at least one person to split this expense." };
   const totalUnits = toMinorUnits(amount, currency);
@@ -85,6 +143,9 @@ export function calculateShares({ amount, memberIds, splitType, custom, percenta
     const shareUnits = members.reduce((sum, id) => sum + toMinorUnits(shares[id], currency), 0);
     if (members.some((id) => !Number.isFinite(Number(custom[id])) || Number(custom[id]) < 0))
       return { error: "Enter a valid, non-negative amount for each selected person." };
+    const maxDigits = currencyDigits(currency);
+    if (members.some((id) => Math.abs(Number(custom[id]) - fromMinorUnits(toMinorUnits(custom[id], currency), currency)) > 1e-8))
+      return { error: `${currency} custom shares support up to ${maxDigits} decimal places.` };
     if (shareUnits !== totalUnits)
       return { error: `Custom shares must total ${formatMoney(amount, currency)}.` };
     return { shares };
@@ -94,7 +155,7 @@ export function calculateShares({ amount, memberIds, splitType, custom, percenta
   if (values.some((value) => !Number.isFinite(value) || value < 0))
     return { error: "Enter valid, non-negative percentages for each selected person." };
   const percentageTotal = values.reduce((sum, value) => sum + value, 0);
-  if (Math.abs(percentageTotal - 100) > 0.001)
+  if (Math.abs(percentageTotal - 100) > 0.01)
     return { error: `Percentages must total 100% (currently ${percentageTotal.toFixed(2)}%).` };
 
   const allocations = members.map((id, index) => {
@@ -113,35 +174,47 @@ export function calculateShares({ amount, memberIds, splitType, custom, percenta
   };
 }
 
+export function expenseInrAmount(expense) {
+  if (!expense) return 0;
+  if (Number.isFinite(Number(expense.convertedInrAmount))) return Number(expense.convertedInrAmount);
+  return Number(expense.amount) || 0;
+}
+
 export function calculateBalances(expenses, members, settlements = []) {
-  const balances = Object.fromEntries(members.map((id) => [id, 0]));
+  const balancesPaise = Object.fromEntries(members.map((id) => [id, 0]));
   for (const expense of expenses) {
-    const shares = expense.shares || equalSplit(expense.amount, expense.participantIds || members, expense.currency);
-    if (balances[expense.payerId] !== undefined) balances[expense.payerId] += Number(expense.amount);
-    for (const [memberId, amount] of Object.entries(shares)) {
-      if (balances[memberId] !== undefined) balances[memberId] -= Number(amount);
+    const inrTotal = expenseInrAmount(expense);
+    const shares = expense.shares || equalSplit(inrTotal, expense.participantIds || members, "INR");
+    if (balancesPaise[expense.payerId] !== undefined) {
+      balancesPaise[expense.payerId] += toMinorUnits(inrTotal, "INR");
+    }
+    for (const [memberId, shareVal] of Object.entries(shares)) {
+      if (balancesPaise[memberId] !== undefined) {
+        balancesPaise[memberId] -= toMinorUnits(shareVal, "INR");
+      }
     }
   }
   for (const settlement of settlements) {
     if (settlement.status !== "confirmed") continue;
-    if (balances[settlement.from] !== undefined) balances[settlement.from] += Number(settlement.amount);
-    if (balances[settlement.to] !== undefined) balances[settlement.to] -= Number(settlement.amount);
+    const units = toMinorUnits(settlement.amount, "INR");
+    if (balancesPaise[settlement.from] !== undefined) balancesPaise[settlement.from] += units;
+    if (balancesPaise[settlement.to] !== undefined) balancesPaise[settlement.to] -= units;
   }
-  return balances;
+  return Object.fromEntries(Object.entries(balancesPaise).map(([id, paise]) => [id, fromMinorUnits(paise, "INR")]));
 }
 
-function applyTransfer(balances, transfer) {
-  if (balances[transfer.from] !== undefined) balances[transfer.from] += Number(transfer.amount);
-  if (balances[transfer.to] !== undefined) balances[transfer.to] -= Number(transfer.amount);
+function applyTransferPaise(balancesPaise, transfer) {
+  const units = toMinorUnits(transfer.amount, "INR");
+  if (balancesPaise[transfer.from] !== undefined) balancesPaise[transfer.from] += units;
+  if (balancesPaise[transfer.to] !== undefined) balancesPaise[transfer.to] -= units;
 }
 
-export function optimizeSettlements(balances, settlements, currency) {
-  const remaining = { ...balances };
-  settlements.filter((item) => item.status !== "confirmed").forEach((item) => applyTransfer(remaining, item));
-  const unitBalances = Object.entries(remaining).map(([id, amount]) => ({
-    id,
-    units: toMinorUnits(amount, currency),
-  }));
+export function optimizeSettlements(balances, settlements, currency = "INR") {
+  const remainingPaise = Object.fromEntries(
+    Object.entries(balances).map(([id, amount]) => [id, toMinorUnits(amount, currency)]),
+  );
+  settlements.filter((item) => item.status !== "confirmed").forEach((item) => applyTransferPaise(remainingPaise, item));
+  const unitBalances = Object.entries(remainingPaise).map(([id, units]) => ({ id, units }));
   const debtors = unitBalances.filter((item) => item.units < 0).sort((a, b) => a.units - b.units);
   const creditors = unitBalances.filter((item) => item.units > 0).sort((a, b) => b.units - a.units);
   const suggestions = [];
@@ -166,6 +239,8 @@ export function optimizeSettlements(balances, settlements, currency) {
   return suggestions;
 }
 
+const LEGACY_SHARED_TRIP_IMAGE = "photo-1501785888041-af3ef285b470";
+
 export function loadTrips() {
   let trips;
   try {
@@ -178,7 +253,8 @@ export function loadTrips() {
   // Filter out any stale/hardcoded legacy Ooty or Kyoto demo trips
   trips = trips.filter((trip) => trip && trip.id !== "ooty" && trip.id !== "kyoto");
   return trips.map((trip) => {
-    const sourceCurrency = trip.currency || "INR";
+    const rawImage = typeof trip.image === "string" ? trip.image.trim() : "";
+    const customImage = rawImage && !rawImage.includes(LEGACY_SHARED_TRIP_IMAGE) ? rawImage : "";
     const startingLocation = trip.startingLocation
       || trip.startLocation
       || trip.origin
@@ -189,13 +265,21 @@ export function loadTrips() {
       || trip.starting_location
       || trip.start_location
       || "";
+    const resolvedCountry = trip.country
+      || (trip.currency && trip.currency !== "INR"
+        ? (FALLBACK_COUNTRY_CATALOG.find((c) => c.currencyCode === trip.currency)?.countryName || "India")
+        : "India");
+    const resolvedCurrency = trip.currency
+      || currencyForDestination(trip.destination, resolvedCountry);
     return {
       ...trip,
       destination: trip.destination || trip.dest || "",
+      country: resolvedCountry,
+      currency: resolvedCurrency,
       startingLocation,
-      currency: "INR",
-      budget: convertCurrency(trip.budget || 0, sourceCurrency, "INR"),
-      spent: convertCurrency(trip.spent || 0, sourceCurrency, "INR"),
+      image: customImage,
+      budget: Number(trip.budget) || 0,
+      spent: Number(trip.spent) || 0,
       members: [...new Set((trip.members || ["AM", "JL"]).filter((id) => id !== "You"))],
     };
   });
@@ -210,24 +294,36 @@ export function loadExpenses(trips) {
   }
   const source = Array.isArray(saved) ? saved : initialExpenses;
   return source.map((expense, index) => {
-    const trip = trips.find((item) => item.id === expense.tripId) || trips[0] || { id: "default", destination: "", members: ["AM", "JL"] };
-    const currency = "INR";
-    const oldAmount = Number(expense.amount) || 0;
-    const sourceCurrency = expense.currency || (source === initialExpenses ? "INR" : "USD");
-    const amount = convertCurrency(oldAmount, sourceCurrency, currency);
-    const payerId = expense.payerId || ({ "Alex Morgan": "AM", "Jamie Lee": "JL", "Sam Kim": "SK" }[expense.person] || trip.members?.[0] || "AM");
+    const trip = trips.find((item) => item.id === expense.tripId) || trips[0] || { id: "default", destination: "", members: ["AM", "JL"], currency: "INR" };
     const members = trip.members || ["AM", "JL"];
+    const payerId = expense.payerId || ({ "Alex Morgan": "AM", "Jamie Lee": "JL", "Sam Kim": "SK" }[expense.person] || members[0] || "AM");
     const participantIds = (expense.participantIds || members).filter((id) => members.includes(id));
     const validParticipants = participantIds.length ? participantIds : [payerId];
-    const shares = expense.shares
-      ? Object.fromEntries(Object.entries(expense.shares).map(([id, share]) => [id, convertCurrency(share, expense.currency || (source === initialExpenses ? "INR" : "USD"), currency)]))
-      : equalSplit(amount, validParticipants, currency);
+
+    // Legacy expenses safely default to INR without inventing any fake conversion rate
+    const originalCurrency = expense.originalCurrency || expense.currency || "INR";
+    const originalAmount = Number.isFinite(Number(expense.originalAmount))
+      ? Number(expense.originalAmount)
+      : (Number(expense.amount) || 0);
+    const convertedInrAmount = Number.isFinite(Number(expense.convertedInrAmount))
+      ? Number(expense.convertedInrAmount)
+      : (Number(expense.amount) || 0);
+    const exchangeRate = Number.isFinite(Number(expense.exchangeRate))
+      ? Number(expense.exchangeRate)
+      : 1;
+    const shares = expense.shares || equalSplit(convertedInrAmount, validParticipants, "INR");
+
     return {
       ...expense,
       id: expense.id ?? `seed-${index}`,
       tripId: trip.id,
-      currency,
-      amount,
+      currency: "INR",
+      amount: convertedInrAmount,
+      originalAmount,
+      originalCurrency,
+      exchangeRate,
+      convertedInrAmount,
+      rateTimestamp: expense.rateTimestamp || expense.createdAt || null,
       payerId,
       person: memberName(payerId),
       participantIds: validParticipants,

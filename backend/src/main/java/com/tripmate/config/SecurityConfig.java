@@ -32,6 +32,7 @@ public class SecurityConfig {
                                 new AntPathRequestMatcher("/api/auth/login"),
                                 new AntPathRequestMatcher("/api/ai/**"),
                                 new AntPathRequestMatcher("/api/places/**"),
+                                new AntPathRequestMatcher("/api/currency/**"),
                                 new AntPathRequestMatcher("/api/payments/**"),
                                 new AntPathRequestMatcher("/actuator/health"),
                                 new AntPathRequestMatcher("/api/routes/plan", HttpMethod.POST.name()),
